@@ -3419,17 +3419,49 @@ export type OptionDeskJob = {
   stopped_at?: string | null;
 };
 
+export type OptionDeskMonitorHealth = {
+  running: boolean;
+  poll_interval_sec: number;
+  broker_used: string;
+  last_attempt_at: string | null;
+  last_success_at: string | null;
+  last_quote_at: string | null;
+  monitor_heartbeat_at: string | null;
+  last_checked: number;
+  last_updated: number;
+  quarantined_legacy_count: number;
+  quarantined_legacy_ids: string[];
+  last_errors: string[];
+};
+
+export type OptionDeskCapabilities = {
+  paper_execution_supported: boolean;
+  live_execution_supported: boolean;
+  live_execution_reason: string;
+  auto_bots_supported: boolean;
+  auto_bots_reason: string;
+  monitor: OptionDeskMonitorHealth;
+};
+
 export type OptionDeskSummary = {
   managed_jobs: number;
   active_jobs: number;
   open_positions: number;
+  reconciliation_required_jobs?: number;
   deployed_capital: number;
   unrealized_pnl: number;
   today_realized_pnl: number;
   win_rate: number;
   daily_loss_limit: number;
   daily_loss_remaining: number;
+  live_execution_supported?: boolean;
+  auto_bots_supported?: boolean;
+  monitor?: OptionDeskMonitorHealth;
 };
+
+export async function fetchOptionDeskCapabilities(): Promise<OptionDeskCapabilities> {
+  return getBackendJson<OptionDeskCapabilities>("/api/v1/option-desk/capabilities");
+}
 
 export async function runOptionDeskJob(payload: {
   instrument_key: string;

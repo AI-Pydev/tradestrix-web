@@ -7,11 +7,13 @@ import {
   analyzeOptionDeskChain,
   emergencyStopOptionDesk,
   fetchOptionAutoBots,
+  fetchOptionDeskCapabilities,
   fetchOptionDeskJobs,
   fetchOptionDeskSummary,
   fetchOptionDeskUniverse,
   launchOptionIndexAutopilot,
   OptionAutoBotsResponse,
+  OptionDeskCapabilities,
   OptionDeskChainAnalyzeResponse,
   OptionDeskJob,
   OptionDeskRankedCandidate,
@@ -59,6 +61,10 @@ export function OptionBuyingDeskShell() {
   const [summary, setSummary] = useState<OptionDeskSummary | null>(null);
   const [jobs, setJobs] = useState<OptionDeskJob[]>([]);
   const [autoBots, setAutoBots] = useState<OptionAutoBotsResponse | null>(null);
+  const [capabilities, setCapabilities] = useState<OptionDeskCapabilities | null>(null);
+  const [executionMode, setExecutionMode] = useState<"paper" | "live">("paper");
+  const [panelWarnings, setPanelWarnings] = useState<string[]>([]);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [maxRiskInr, setMaxRiskInr] = useState(1000);
   const [targetPct, setTargetPct] = useState(35);
   const [slPct, setSlPct] = useState(20);
@@ -72,40 +78,117 @@ export function OptionBuyingDeskShell() {
   const [analyzing, setAnalyzing] = useState(false);
   const [error, setError] = useState("");
 
-  async function refreshExecutionDesk(tab: "all" | "active" | "history" = jobsTab) {
-    const [sumRes, jobsRes, botsRes] = await Promise.all([
+  const liveExecutionSupported = Boolean(capabilities?.live_execution_supported);
+  const autoBotsSupported = Boolean(capabilities?.auto_bots_supported);
+
+  async function refreshExecutionDesk(
+    tab: "all" | "active" | "history" = jobsTab,
+    includeAutoBots: boolean = autoBotsSupported,
+  ) {
+    const warnings: string[] = [];
+    const [sumResult, jobsResult, botsResult] = await Promise.allSettled([
       fetchOptionDeskSummary(),
       fetchOptionDeskJobs({ status_group: tab, page: 1, limit: 20 }),
-      fetchOptionAutoBots(),
+      includeAutoBots ? fetchOptionAutoBots() : Promise.resolve(null),
     ]);
-    setSummary(sumRes);
-    setJobs(jobsRes.items);
-    setAutoBots(botsRes);
+
+    if (sumResult.status === "fulfilled") {
+      setSummary(sumResult.value);
+    } else {
+      warnings.push(
+        `Summary refresh failed: ${sumResult.reason instanceof Error ? sumResult.reason.message : "unavailable"} (showing last known data)`,
+      );
+    }
+
+    if (jobsResult.status === "fulfilled") {
+      setJobs(jobsResult.value.items);
+    } else {
+      warnings.push(
+        `Jobs refresh failed: ${jobsResult.reason instanceof Error ? jobsResult.reason.message : "unavailable"} (showing last known data)`,
+      );
+    }
+
+    if (includeAutoBots) {
+      if (botsResult.status === "fulfilled") {
+        setAutoBots(botsResult.value);
+      } else {
+        warnings.push(
+          `Auto-bots refresh failed: ${botsResult.reason instanceof Error ? botsResult.reason.message : "unavailable"}`,
+        );
+      }
+    }
+
+    setPanelWarnings(warnings);
+    if (sumResult.status === "fulfilled" || jobsResult.status === "fulfilled") {
+      setLastSyncedAt(new Date().toLocaleTimeString("en-IN", { hour12: false }));
+    }
   }
 
   useEffect(() => {
     let active = true;
     async function init() {
-      try {
-        setLoading(true);
-        const [uni, sumRes, jobsRes, botsRes] = await Promise.all([
-          fetchOptionDeskUniverse(),
-          fetchOptionDeskSummary(),
-          fetchOptionDeskJobs({ status_group: "all", page: 1, limit: 20 }),
-          fetchOptionAutoBots(),
-        ]);
-        if (!active) return;
-        setUniverse(uni);
-        setSummary(sumRes);
-        setJobs(jobsRes.items);
-        setAutoBots(botsRes);
-        if (uni.default_budget_inr) setBudgetInr(uni.default_budget_inr);
-      } catch (err) {
-        if (!active) return;
-        setError(err instanceof Error ? err.message : "Failed to load option universe");
-      } finally {
-        if (active) setLoading(false);
+      setLoading(true);
+      const warnings: string[] = [];
+      const [uniRes, capRes, sumRes, jobsRes] = await Promise.allSettled([
+        fetchOptionDeskUniverse(),
+        fetchOptionDeskCapabilities(),
+        fetchOptionDeskSummary(),
+        fetchOptionDeskJobs({ status_group: "all", page: 1, limit: 20 }),
+      ]);
+      if (!active) return;
+
+      if (uniRes.status === "fulfilled") {
+        setUniverse(uniRes.value);
+        if (uniRes.value.default_budget_inr) setBudgetInr(uniRes.value.default_budget_inr);
+      } else {
+        warnings.push(
+          `Universe load failed: ${uniRes.reason instanceof Error ? uniRes.reason.message : "unavailable"}`,
+        );
       }
+
+      let supportsAutoBots = false;
+      if (capRes.status === "fulfilled") {
+        setCapabilities(capRes.value);
+        supportsAutoBots = Boolean(capRes.value.auto_bots_supported);
+        if (!capRes.value.live_execution_supported) {
+          setExecutionMode("paper");
+        }
+      } else {
+        warnings.push(
+          `Capabilities unavailable (${capRes.reason instanceof Error ? capRes.reason.message : "error"}); defaulting to paper-only & disabling auto-bots`,
+        );
+      }
+
+      if (sumRes.status === "fulfilled") {
+        setSummary(sumRes.value);
+      } else {
+        warnings.push(
+          `Summary load failed: ${sumRes.reason instanceof Error ? sumRes.reason.message : "unavailable"}`,
+        );
+      }
+
+      if (jobsRes.status === "fulfilled") {
+        setJobs(jobsRes.value.items);
+      } else {
+        warnings.push(
+          `Jobs load failed: ${jobsRes.reason instanceof Error ? jobsRes.reason.message : "unavailable"}`,
+        );
+      }
+
+      if (supportsAutoBots) {
+        try {
+          const bots = await fetchOptionAutoBots();
+          if (active) setAutoBots(bots);
+        } catch (err) {
+          warnings.push(
+            `Auto-bots unavailable: ${err instanceof Error ? err.message : "error"}`,
+          );
+        }
+      }
+
+      setPanelWarnings(warnings);
+      setLastSyncedAt(new Date().toLocaleTimeString("en-IN", { hour12: false }));
+      setLoading(false);
     }
     void init();
     return () => {
@@ -116,26 +199,17 @@ export function OptionBuyingDeskShell() {
   useEffect(() => {
     let active = true;
     const timer = setInterval(() => {
-      void Promise.all([
-        fetchOptionDeskSummary(),
-        fetchOptionDeskJobs({ status_group: jobsTab, page: 1, limit: 20 }),
-        fetchOptionAutoBots(),
-      ])
-        .then(([sumRes, jobsRes, botsRes]) => {
-          if (!active) return;
-          setSummary(sumRes);
-          setJobs(jobsRes.items);
-          setAutoBots(botsRes);
-        })
-        .catch(() => {
-          // quiet poll error
-        });
+      void refreshExecutionDesk(jobsTab, autoBotsSupported).catch(() => {
+        if (active) {
+          setPanelWarnings(["Polling cycle failed; displaying last known data."]);
+        }
+      });
     }, REFRESH_INTERVAL_MS);
     return () => {
       active = false;
       clearInterval(timer);
     };
-  }, [jobsTab]);
+  }, [jobsTab, autoBotsSupported]);
 
   async function handleAnalyze(overrideExpiry?: string) {
     try {
@@ -380,8 +454,47 @@ export function OptionBuyingDeskShell() {
                 Multi-factor CE/PE intelligence, Greeks &amp; IV valuation, expiry-aware strike ranking, and cost-aware risk preview.
               </p>
             </div>
-            <div className="d-flex align-items-center gap-2">
-              <span className="badge-soft gold">PAPER DEFAULT • LIVE GATED</span>
+            <div className="d-flex flex-wrap align-items-center gap-2">
+              <div
+                aria-label="Execution mode"
+                className="btn-group btn-group-sm"
+                role="group"
+              >
+                <button
+                  className={`btn ${executionMode === "paper" ? "btn-warning fw-semibold" : "btn-outline-secondary"}`}
+                  onClick={() => setExecutionMode("paper")}
+                  type="button"
+                >
+                  Paper
+                </button>
+                <button
+                  className={`btn ${executionMode === "live" ? "btn-danger fw-semibold" : "btn-outline-secondary"}`}
+                  disabled={!liveExecutionSupported}
+                  onClick={() => {
+                    if (liveExecutionSupported) setExecutionMode("live");
+                  }}
+                  title={
+                    capabilities?.live_execution_reason ||
+                    "Paper-only — broker order execution not connected"
+                  }
+                  type="button"
+                >
+                  Live {!liveExecutionSupported ? "(Unavailable)" : ""}
+                </button>
+              </div>
+              <span
+                className={`badge-soft ${summary?.monitor?.running ? "green" : "red"}`}
+                title={
+                  summary?.monitor?.monitor_heartbeat_at
+                    ? `Monitor heartbeat: ${summary.monitor.monitor_heartbeat_at} | Broker: ${summary.monitor.broker_used}`
+                    : "Position monitor has no fresh heartbeat"
+                }
+              >
+                {summary?.monitor?.running ? "MONITOR ACTIVE" : "MONITOR STOPPED"}
+              </span>
+              {lastSyncedAt && (
+                <span className="badge-soft blue">Synced {lastSyncedAt}</span>
+              )}
               <button
                 className="btn btn-sm btn-danger fw-semibold"
                 onClick={() => void handleEmergencyStop()}
@@ -396,6 +509,22 @@ export function OptionBuyingDeskShell() {
             {loading && <div className="muted">Loading F&amp;O universe...</div>}
             {statusMessage && <div className="alert alert-success mb-3">{statusMessage}</div>}
             {error && <div className="alert alert-danger mb-3">{error}</div>}
+            {panelWarnings.length > 0 && (
+              <div className="alert alert-warning mb-3">
+                <strong>Partial data / sync warning:</strong> {panelWarnings.join(" • ")}
+              </div>
+            )}
+            {(summary?.reconciliation_required_jobs ?? 0) > 0 && (
+              <div className="alert alert-warning mb-3">
+                <strong>Reconciliation required:</strong> {summary?.reconciliation_required_jobs} prior-session job(s) are quarantined from automated exit pending manual review.
+              </div>
+            )}
+            {summary?.monitor && summary.monitor.last_errors.length > 0 && (
+              <div className="alert alert-warning mb-3">
+                <strong>Monitor quote warning ({summary.monitor.broker_used}):</strong>{" "}
+                {summary.monitor.last_errors[0]}
+              </div>
+            )}
             {!loading && (
               <div className="row g-3">
                 {kpis.map((kpi) => (
@@ -416,37 +545,48 @@ export function OptionBuyingDeskShell() {
           <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
             <div className="d-flex align-items-center gap-2">
               <h2 className="panel-title mb-0 text-[#E8BC55]">⚡ Autonomous Option Buying &amp; Auto-Pilot</h2>
-              <span className={`badge-soft ${autoBots?.running_count ? "green" : "blue"}`}>
-                {autoBots?.running_count ?? 0} RUNNING BOTS
+              <span className={`badge-soft ${autoBotsSupported ? (autoBots?.running_count ? "green" : "blue") : "muted"}`}>
+                {autoBotsSupported
+                  ? `${autoBots?.running_count ?? 0} RUNNING BOTS`
+                  : "UNSUPPORTED ON BACKEND"}
               </span>
             </div>
             <div className="d-flex flex-wrap gap-2">
               <button
                 className="btn btn-sm btn-primary fw-semibold"
-                disabled={botActionLoading}
+                disabled={botActionLoading || !autoBotsSupported}
                 onClick={() => void handleLaunchAutoPilot()}
+                title={!autoBotsSupported ? (capabilities?.auto_bots_reason || "Auto-bots disabled on backend") : undefined}
                 type="button"
               >
                 {botActionLoading ? "Launching..." : "🚀 Launch Index Auto-Pilot (NIFTY / BANKNIFTY / SENSEX)"}
               </button>
               <button
                 className="btn btn-sm btn-warning fw-semibold"
-                disabled={botActionLoading}
+                disabled={botActionLoading || !autoBotsSupported}
                 onClick={() => void handleStartSingleAutoBot()}
+                title={!autoBotsSupported ? (capabilities?.auto_bots_reason || "Auto-bots disabled on backend") : undefined}
                 type="button"
               >
                 🤖 Start Auto-Bot ({universe?.all_items.find((i) => i.instrument_key === instrumentKey)?.symbol ?? "Selected"})
               </button>
               <button
                 className="btn btn-sm btn-outline-danger"
-                disabled={botActionLoading}
+                disabled={botActionLoading || !autoBotsSupported}
                 onClick={() => void handleStopAllAutoBots()}
+                title={!autoBotsSupported ? (capabilities?.auto_bots_reason || "Auto-bots disabled on backend") : undefined}
                 type="button"
               >
                 Stop All Auto-Bots
               </button>
             </div>
           </div>
+          {!autoBotsSupported && (
+            <div className="alert alert-secondary small mb-3">
+              {capabilities?.auto_bots_reason ||
+                "Autonomous option auto-bots are disabled because the backend does not expose /api/v1/option-desk/auto-bots."}
+            </div>
+          )}
 
           <div className="equity-fleet-config-box">
             <div className="row g-3">
