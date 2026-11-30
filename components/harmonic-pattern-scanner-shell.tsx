@@ -967,18 +967,38 @@ export function HarmonicPatternScannerShell() {
               <div className="row g-3 align-items-end small">
                 <div className="col-6 col-md-2">
                   <label className="form-label text-secondary mb-1">Execution Mode</label>
-                  <select
-                    className="form-select form-select-sm fw-semibold"
-                    value={autoTradeSettings?.execution_mode || "paper"}
-                    onChange={(e) =>
-                      handleUpdateAutoSettings({
-                        execution_mode: e.target.value as "paper" | "live",
-                      })
-                    }
-                  >
-                    <option value="paper">📄 Paper (Simulation)</option>
-                    <option value="live">⚡ Live (Real Broker)</option>
-                  </select>
+                  {(() => {
+                    const liveSupported = Boolean(
+                      (runtimeStatus as (HarmonicAutoTradeStatus & { live_execution_supported?: boolean; live_execution_reason?: string }) | null)
+                        ?.live_execution_supported
+                    );
+                    const liveReason =
+                      (runtimeStatus as (HarmonicAutoTradeStatus & { live_execution_reason?: string }) | null)
+                        ?.live_execution_reason ||
+                      "Paper-only — broker order execution not connected";
+                    return (
+                      <div aria-label="Harmonic execution mode" className="btn-group btn-group-sm w-100" role="group">
+                        <button
+                          type="button"
+                          className={`btn ${(autoTradeSettings?.execution_mode || "paper") === "paper" ? "btn-warning fw-semibold" : "btn-outline-secondary"}`}
+                          onClick={() => handleUpdateAutoSettings({ execution_mode: "paper" })}
+                        >
+                          Paper
+                        </button>
+                        <button
+                          type="button"
+                          className={`btn ${autoTradeSettings?.execution_mode === "live" ? "btn-danger fw-semibold" : "btn-outline-secondary"}`}
+                          disabled={!liveSupported}
+                          title={liveSupported ? "Switch to Live broker execution" : liveReason}
+                          onClick={() => {
+                            if (liveSupported) handleUpdateAutoSettings({ execution_mode: "live" });
+                          }}
+                        >
+                          Live {!liveSupported ? "(Unavailable)" : ""}
+                        </button>
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 <div className="col-6 col-md-2">
