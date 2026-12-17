@@ -101,6 +101,16 @@ export function IndexAutoLaunchShell() {
   // editing strategy checkboxes. Without this, a quiet poll lands mid-edit and
   // overwrites `status`, making rapid check/uncheck clicks appear to "not stick".
   const savingCountRef = useRef(0);
+  // Mirror of the latest committed/optimistic `status` so event handlers can
+  // build request payloads synchronously (React 19 schedules `setState(prev => ...)`
+  // updaters asynchronously, so mutating a local variable inside an updater
+  // leaves the payload empty when `await` runs immediately after).
+  const statusRef = useRef<UpstoxIndexAutoLaunchStatus | null>(null);
+
+  function commitStatus(next: UpstoxIndexAutoLaunchStatus | null) {
+    statusRef.current = next;
+    setStatus(next);
+  }
 
   useEffect(() => {
     let active = true;
@@ -123,7 +133,7 @@ export function IndexAutoLaunchShell() {
         if (options?.quiet && savingCountRef.current > 0) {
           return;
         }
-        setStatus(result);
+        commitStatus(result);
         setError("");
       } catch (err) {
         if (!active) {
@@ -157,7 +167,7 @@ export function IndexAutoLaunchShell() {
           : kind === "disable"
             ? await disableUpstoxIndexAutoLaunch()
             : await syncUpstoxIndexAutoLaunch();
-      setStatus(result);
+      commitStatus(result);
       setMessage(
         kind === "enable"
           ? "Indices-only auto launch is enabled."
@@ -176,21 +186,18 @@ export function IndexAutoLaunchShell() {
 
   async function handleSetIndexStrategies(instrument_key: string, side: "call" | "put", strategyIds: string[]) {
     const key = `${instrument_key}:${side}`;
-    // Build the override map from the most recent committed state (not the
-    // render-time `status` closure) so concurrent edits on different indices
-    // don't overwrite one another. We also apply the change optimistically so
-    // the checkbox flips immediately, then reconcile with the server response.
-    let overrides: Record<string, { call?: string[]; put?: string[] }> = {};
-    setStatus((prev) => {
-      if (!prev) {
-        overrides = { [instrument_key]: { [side]: strategyIds } };
-        return prev;
-      }
-      overrides = { ...(prev.config.per_index_strategy_overrides ?? {}) };
-      const current = { ...(overrides[instrument_key] ?? {}) };
-      current[side] = strategyIds;
-      overrides[instrument_key] = current;
-      // Optimistic UI: reflect the selection on the matching target row.
+    // Build the override map synchronously from `statusRef.current` (not inside a
+    // React state updater, which runs asynchronously in React 19) so concurrent
+    // edits on different indices merge cleanly and the POST body is never empty.
+    const prev = statusRef.current;
+    const overrides: Record<string, { call?: string[]; put?: string[] }> = {
+      ...(prev?.config.per_index_strategy_overrides ?? {}),
+    };
+    const current = { ...(overrides[instrument_key] ?? {}) };
+    current[side] = strategyIds;
+    overrides[instrument_key] = current;
+
+    if (prev) {
       const targets = prev.targets.map((target) =>
         target.instrument_key === instrument_key
           ? side === "put"
@@ -198,12 +205,12 @@ export function IndexAutoLaunchShell() {
             : { ...target, call_strategy_ids: strategyIds }
           : target,
       );
-      return {
+      commitStatus({
         ...prev,
         targets,
         config: { ...prev.config, per_index_strategy_overrides: overrides },
-      };
-    });
+      });
+    }
 
     savingCountRef.current += 1;
     try {
@@ -217,7 +224,9 @@ export function IndexAutoLaunchShell() {
       const result = await setUpstoxIndexAutoLaunchDefaultStrategies({
         per_index_strategy_overrides: overrides,
       });
-      setStatus(result);
+      if (savingCountRef.current <= 1) {
+        commitStatus(result);
+      }
       setMessage(`${side.toUpperCase()} strategies updated for ${instrument_key}.`);
       setMessageTone("success");
     } catch (err) {
@@ -229,7 +238,7 @@ export function IndexAutoLaunchShell() {
       // Revert the optimistic edit by pulling a fresh server snapshot.
       try {
         const fresh = await fetchUpstoxIndexAutoLaunchStatus();
-        setStatus(fresh);
+        commitStatus(fresh);
       } catch {
         // Keep the optimistic state if the reload also fails; the error toast
         // below tells the operator the save did not persist.
@@ -248,19 +257,20 @@ export function IndexAutoLaunchShell() {
     settings: { enabled: boolean; min: number },
   ) {
     const key = `${instrument_key}:${side}:confluence`;
-    let confluenceSettings: Record<
+    // Build the confluence map synchronously from `statusRef.current` so the
+    // POST payload always contains the updated settings before awaiting.
+    const prev = statusRef.current;
+    const confluenceSettings: Record<
       string,
       { call?: { enabled: boolean; min: number }; put?: { enabled: boolean; min: number } }
-    > = {};
-    setStatus((prev) => {
-      if (!prev) {
-        confluenceSettings = { [instrument_key]: { [side]: settings } };
-        return prev;
-      }
-      confluenceSettings = { ...(prev.config.per_index_confluence_settings ?? {}) };
-      const current = { ...(confluenceSettings[instrument_key] ?? {}) };
-      current[side] = settings;
-      confluenceSettings[instrument_key] = current;
+    > = {
+      ...(prev?.config.per_index_confluence_settings ?? {}),
+    };
+    const current = { ...(confluenceSettings[instrument_key] ?? {}) };
+    current[side] = settings;
+    confluenceSettings[instrument_key] = current;
+
+    if (prev) {
       const targets = prev.targets.map((target) =>
         target.instrument_key === instrument_key
           ? side === "put"
@@ -276,12 +286,12 @@ export function IndexAutoLaunchShell() {
               }
           : target,
       );
-      return {
+      commitStatus({
         ...prev,
         targets,
         config: { ...prev.config, per_index_confluence_settings: confluenceSettings },
-      };
-    });
+      });
+    }
 
     savingCountRef.current += 1;
     try {
@@ -290,7 +300,9 @@ export function IndexAutoLaunchShell() {
       const result = await setUpstoxIndexAutoLaunchDefaultStrategies({
         per_index_confluence_settings: confluenceSettings,
       });
-      setStatus(result);
+      if (savingCountRef.current <= 1) {
+        commitStatus(result);
+      }
       setMessage(
         settings.enabled
           ? `Confluence mode enabled for ${side.toUpperCase()} on ${instrument_key} (needs ${settings.min} of the checked strategies to agree). This launches as ONE paper-mode job, replacing the independent jobs for this side.`
@@ -300,7 +312,7 @@ export function IndexAutoLaunchShell() {
     } catch (err) {
       try {
         const fresh = await fetchUpstoxIndexAutoLaunchStatus();
-        setStatus(fresh);
+        commitStatus(fresh);
       } catch {
         // Keep the optimistic state if the reload also fails; the error
         // toast below tells the operator the save did not persist.
@@ -320,7 +332,7 @@ export function IndexAutoLaunchShell() {
       const result = await setUpstoxIndexAutoLaunchDefaultStrategies({
         enabled_strategy_basket_ids: [preset.key],
       });
-      setStatus(result);
+      commitStatus(result);
       setMessage(`${preset.label} is the only enabled index auto-launch basket. Sync completed.`);
       setMessageTone("success");
     } catch (err) {
@@ -338,7 +350,7 @@ export function IndexAutoLaunchShell() {
       const result = await setUpstoxIndexAutoLaunchDefaultStrategies({
         execution_broker: brokerName as "paper" | "kotak_neo" | "upstox" | "kite" | "shoonya",
       });
-      setStatus(result);
+      commitStatus(result);
       setMessage(`Execution mode set to ${brokerName === "kotak_neo" ? "Live - Kotak Neo" : "Paper Trading"}.`);
       setMessageTone("success");
     } catch (err) {
@@ -356,7 +368,7 @@ export function IndexAutoLaunchShell() {
       const result = await setUpstoxIndexAutoLaunchDefaultStrategies({
         candle_interval: candleInterval,
       });
-      setStatus(result);
+      commitStatus(result);
       setMessage(
         `Index auto-launch timeframe set to ${candleInterval} minutes. New jobs will use this timeframe.`,
       );
@@ -372,19 +384,18 @@ export function IndexAutoLaunchShell() {
   async function handleSetEnabledStrategies(side: "call" | "put", strategyIds: string[]) {
     // Optimistically reflect the new global selection so the checkbox flips
     // immediately and a background poll can't revert it mid-edit.
-    setStatus((prev) =>
-      prev
-        ? {
-            ...prev,
-            config: {
-              ...prev.config,
-              ...(side === "put"
-                ? { enabled_put_strategy_ids: strategyIds }
-                : { enabled_call_strategy_ids: strategyIds }),
-            },
-          }
-        : prev,
-    );
+    const prev = statusRef.current;
+    if (prev) {
+      commitStatus({
+        ...prev,
+        config: {
+          ...prev.config,
+          ...(side === "put"
+            ? { enabled_put_strategy_ids: strategyIds }
+            : { enabled_call_strategy_ids: strategyIds }),
+        },
+      });
+    }
 
     savingCountRef.current += 1;
     try {
@@ -396,14 +407,14 @@ export function IndexAutoLaunchShell() {
           ? { enabled_put_strategy_ids: strategyIds }
           : { enabled_call_strategy_ids: strategyIds },
       );
-      setStatus(result);
+      commitStatus(result);
       setMessage(`${side.toUpperCase()} auto-launch strategies updated.`);
       setMessageTone("success");
     } catch (err) {
       console.error("[index-auto-launch] failed to save global strategies", { side, error: err });
       try {
         const fresh = await fetchUpstoxIndexAutoLaunchStatus();
-        setStatus(fresh);
+        commitStatus(fresh);
       } catch {
         // Keep optimistic state; error toast informs the operator.
       }
@@ -679,7 +690,14 @@ export function IndexAutoLaunchShell() {
                                 })}
                               </div>
                               <div className="mt-2 pt-2 border-top">
-                                <label className="form-check small">
+                                <label
+                                  className="form-check small"
+                                  title={
+                                    (target.call_strategy_ids ?? []).length < 2
+                                      ? "Select at least 2 CALL strategies to enable Confluence mode"
+                                      : undefined
+                                  }
+                                >
                                   <input
                                     checked={target.call_confluence_enabled}
                                     className="form-check-input"
@@ -759,7 +777,14 @@ export function IndexAutoLaunchShell() {
                                 })}
                               </div>
                               <div className="mt-2 pt-2 border-top">
-                                <label className="form-check small">
+                                <label
+                                  className="form-check small"
+                                  title={
+                                    (target.put_strategy_ids ?? []).length < 2
+                                      ? "Select at least 2 PUT strategies to enable Confluence mode"
+                                      : undefined
+                                  }
+                                >
                                   <input
                                     checked={target.put_confluence_enabled}
                                     className="form-check-input"
