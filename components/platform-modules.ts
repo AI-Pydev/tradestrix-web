@@ -345,6 +345,20 @@ export const PLATFORM_MODULES: PlatformModule[] = [
     iconColor: "text-[#E6B94B]",
   },
 
+  {
+    id: "option-selling-research",
+    href: "/option-selling-research",
+    label: "Option Selling Research",
+    caption: "Bull Put Credit Spread evaluation",
+    description: "Read-only OSE-PAPER-001 research pipeline — Renko evaluation, nine-gate strategy inspector, hypothetical spread candidates.",
+    categoryId: "research-signals",
+    icon: ShieldCheckIcon,
+    iconBg: "bg-[#55D6A0]/10",
+    iconBorder: "border-[#55D6A0]/25",
+    iconColor: "text-[#55D6A0]",
+    badge: "Research",
+  },
+
   // 4. Strategy Lab (3)
   {
     id: "strategy-qualification",
