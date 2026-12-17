@@ -14,6 +14,7 @@ import { OseNineGateInspector } from "@/components/option-selling-research/ose-n
 import { OseSpreadCandidateCard } from "@/components/option-selling-research/ose-spread-candidate-card";
 import { OseExitScenariosPanel } from "@/components/option-selling-research/ose-exit-scenarios-panel";
 import { OseDiagnosticsPanel } from "@/components/option-selling-research/ose-diagnostics-panel";
+import { checkSafetyInvariants } from "@/components/option-selling-research/ose-safety-invariants";
 
 type FetchState =
   | { kind: "idle" }
@@ -24,22 +25,6 @@ type FetchState =
   | { kind: "unsafe"; violations: string[] }
   | { kind: "error"; message: string }
   | { kind: "ready" };
-
-// Returns null if all invariants pass; otherwise returns list of violations.
-function checkSafetyInvariants(r: OseLiveEvaluationResult): string[] | null {
-  const violations: string[] = [];
-  if (r.NOT_EXECUTABLE !== true) violations.push("NOT_EXECUTABLE must be true");
-  if (r.RESEARCH_ONLY !== true) violations.push("RESEARCH_ONLY must be true");
-  if (r.authorization.research_only !== true)
-    violations.push("authorization.research_only must be true");
-  if (r.authorization.not_executable !== true)
-    violations.push("authorization.not_executable must be true");
-  if (r.authorization.autonomous_admission_authorized !== false)
-    violations.push("authorization.autonomous_admission_authorized must be false");
-  if (r.authorization.source_tier !== "PENDING_AUTHORIZATION")
-    violations.push(`authorization.source_tier must be PENDING_AUTHORIZATION, got: ${r.authorization.source_tier}`);
-  return violations.length > 0 ? violations : null;
-}
 
 export function OptionSellingResearchShell() {
   const [state, setState] = useState<FetchState>({ kind: "idle" });
@@ -58,6 +43,8 @@ export function OptionSellingResearchShell() {
 
   const abortRef = useRef<AbortController | null>(null);
   const inFlightRef = useRef(false);
+  // Tracks whether we have valid data without capturing it in doFetch's closure
+  const hasDataRef = useRef(false);
 
   const doFetch = useCallback(async () => {
     if (inFlightRef.current) return;
@@ -167,6 +154,15 @@ export function OptionSellingResearchShell() {
         return;
       }
 
+      // Normalize fields that sub-components call .length / .map on,
+      // so a missing or null field from the backend never crashes the render.
+      if (!Array.isArray(result.strategy_eval.gates)) {
+        result.strategy_eval.gates = [];
+      }
+      if (!Array.isArray(result.renko_state.degradation_reasons)) {
+        result.renko_state.degradation_reasons = [];
+      }
+
       // Runtime safety-invariant check
       const violations = checkSafetyInvariants(result);
       if (violations) {
@@ -177,6 +173,7 @@ export function OptionSellingResearchShell() {
         return;
       }
 
+      hasDataRef.current = true;
       setData(result);
       setLastFetchedAt(new Date());
       setIsStale(false);
@@ -184,24 +181,26 @@ export function OptionSellingResearchShell() {
     } catch (err: unknown) {
       if (ctrl.signal.aborted || !mountedRef.current) return;
 
-      // Network failure, timeout (AbortError with timeout reason), or unexpected throw
-      const isAbortError = err instanceof DOMException && err.name === "AbortError";
-      if (isAbortError) {
-        // AbortError from our ctrl.signal means unmount — already guarded above.
-        // AbortError from AbortSignal.timeout means the 30s deadline was hit.
-        // Either way, don't show an error if aborted; for timeout show message.
-        if (ctrl.signal.aborted) return;
-        if (mountedRef.current) {
-          setIsStale(!!data);
-          setState({ kind: "error", message: "Request timed out (30s)" });
+      if (err instanceof DOMException) {
+        if (err.name === "AbortError") {
+          // Our ctrl.signal was aborted (unmount path) — guard above should have caught this,
+          // but handle defensively.
+          if (ctrl.signal.aborted) return;
         }
-        return;
+        if (err.name === "TimeoutError" || err.name === "AbortError") {
+          // AbortSignal.timeout() throws TimeoutError; some environments use AbortError.
+          if (mountedRef.current) {
+            setIsStale(hasDataRef.current);
+            setState({ kind: "error", message: "Request timed out (30s)" });
+          }
+          return;
+        }
       }
 
       const msg =
         err instanceof Error ? err.message : "Network or server error";
       if (mountedRef.current) {
-        setIsStale(!!data);
+        setIsStale(hasDataRef.current);
         setState({ kind: "error", message: msg });
       }
     } finally {
