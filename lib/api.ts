@@ -3631,3 +3631,142 @@ export async function launchOptionIndexAutopilot(payload: {
 export async function stopAllOptionAutoBots(): Promise<{ stopped_count: number }> {
   return postBackendJsonWithBody("/api/v1/option-desk/auto-pilot/stop-all", {});
 }
+
+// ─── OSE-PAPER-001 G7: Option Selling Research (read-only) ───────────────────
+
+export type OseFeedStatus = {
+  instrument_key: string;
+  source_classification: string;
+  redis_url: string;
+  stream_key: string;
+  start_id_requested: string;
+  last_stream_id: string;
+  batches_read: number;
+  entries_read: number;
+  entries_filtered_out: number;
+  ticks_accepted: number;
+  ticks_rejected: number;
+  gap_events: number;
+  stale_events: number;
+  last_receipt_ts_ms: number;
+  tick_age_ms: number;
+  tick_freshness: "FRESH" | "STALE" | "NO_TICKS";
+  replay_continuity: "COMPLETE" | "PARTIAL" | "UNKNOWN";
+  feed_generation_label: string;
+  error_code: string;
+  error_detail: string;
+};
+
+export type OseRenkoState = {
+  provenance: string;
+  provenance_note: string;
+  data_quality: "VALID_RESEARCH_DATA" | "DEGRADED_RESEARCH_DATA" | "INVALID_RESEARCH_DATA";
+  degradation_reasons: string[];
+  snapshot_ok: boolean;
+  snapshot_denial: string;
+  anchor_initialized: boolean;
+  brick_size: number;
+  last_direction: -1 | 0 | 1;
+  last_brick_upper: number;
+  last_brick_lower: number;
+  state_checksum: string;
+};
+
+export type OseGate = {
+  gate: string;
+  verdict: "PASS" | "FAIL" | "NOT_EVALUATED";
+  reason?: string;
+  details?: Record<string, unknown>;
+};
+
+export type OseSpreadLeg = {
+  symbol: string;
+  strike: number;
+  instrument_key: string;
+  entry_bid?: number | null;
+  entry_ask?: number | null;
+  action: "BUY" | "SELL";
+};
+
+export type OseSpreadCandidate = {
+  underlying_symbol: string;
+  expiry: string;
+  spread_type: string;
+  lots: number;
+  lot_size: number;
+  quantity: number;
+  spread_width: number;
+  short_leg: OseSpreadLeg;
+  long_leg: OseSpreadLeg;
+  entry_credit_per_unit: number;
+  entry_credit_total: number;
+  gross_max_loss: number;
+  fees_estimate: number;
+  max_loss: number;
+  max_profit: number;
+  max_loss_note?: string;
+  provenance_note?: string;
+};
+
+export type OseExitScenario = {
+  trigger: string;
+  exit_debit_per_unit: number;
+  simulated_pnl: number;
+  outcome: "WIN" | "LOSS";
+};
+
+export type OseExitScenarios = {
+  note: string;
+  tp: OseExitScenario;
+  sl: OseExitScenario;
+  eod: OseExitScenario;
+};
+
+export type OseStrategyEval = {
+  evaluation_reached: boolean;
+  skip_reason: string;
+  gate_passed: boolean;
+  blocking_gate: string | null;
+  reason: string;
+  gates: OseGate[];
+  spread_candidate: OseSpreadCandidate | null;
+  exit_scenarios: OseExitScenarios | null;
+  note: string;
+};
+
+export type OseAuthorization = {
+  research_only: boolean;
+  not_executable: boolean;
+  autonomous_admission_authorized: boolean;
+  source_tier: string;
+  provider_ts_semantics: string;
+  display_eligibility_note: string;
+};
+
+export type OseLiveEvaluationResult = {
+  NOT_EXECUTABLE: true;
+  RESEARCH_ONLY: true;
+  phase: string;
+  session_date: string;
+  feed_status: OseFeedStatus;
+  renko_state: OseRenkoState;
+  strategy_eval: OseStrategyEval;
+  authorization: OseAuthorization;
+};
+
+export async function fetchOseLiveEvaluation(params?: {
+  brick_size?: number;
+  max_batches?: number;
+  start_id?: string;
+  max_tick_age_ms?: number;
+}): Promise<OseLiveEvaluationResult> {
+  const qs = new URLSearchParams();
+  if (params?.brick_size != null) qs.set("brick_size", String(params.brick_size));
+  if (params?.max_batches != null) qs.set("max_batches", String(params.max_batches));
+  if (params?.start_id != null) qs.set("start_id", params.start_id);
+  if (params?.max_tick_age_ms != null) qs.set("max_tick_age_ms", String(params.max_tick_age_ms));
+  const query = qs.toString();
+  return getBackendJson<OseLiveEvaluationResult>(
+    `/api/v1/option-desk/spreads/live-evaluation${query ? `?${query}` : ""}`,
+  );
+}
